@@ -1,6 +1,49 @@
 require "../spec_helper"
 
+private def call_handler_with_accept(accept : String?) : Tuple(String?, Bool)
+  headers = HTTP::Headers.new
+  headers["Accept"] = accept if accept
+  request = HTTP::Request.new("GET", "/", headers)
+  response = HTTP::Server::Response.new(IO::Memory.new)
+  context = HTTP::Server::Context.new(request, response)
+  called_next = false
+
+  handler = HTTP::ServerSentEvents::Handler.new do |event_stream, _|
+    event_stream
+  end
+  handler.next = ->(_context : HTTP::Server::Context) do
+    called_next = true
+    nil
+  end
+  handler.call(context)
+
+  {response.headers["Content-Type"]?, called_next}
+end
+
 describe HTTP::ServerSentEvents::Handler do
+  it "accepts event streams listed in the Accept header" do
+    [
+      "text/plain, text/event-stream",
+      "text/event-stream; q=0.5",
+      "text/event-stream; foo=\"a,b\"",
+      "text/*",
+      "*/*",
+      nil,
+    ].each do |accept|
+      call_handler_with_accept(accept).should eq({"text/event-stream", false})
+    end
+  end
+
+  it "uses the most specific Accept range and rejects zero quality" do
+    [
+      "text/plain",
+      "text/event-stream;q=0",
+      "text/event-stream;q=0, */*;q=1",
+    ].each do |accept|
+      call_handler_with_accept(accept).should eq({nil, true})
+    end
+  end
+
   it "receive 3 events" do
     counter = 0
     server = HTTP::Server.new [

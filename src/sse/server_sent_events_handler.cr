@@ -1,4 +1,5 @@
 require "http"
+require "mime/media_type"
 require "./event_message"
 
 module HTTP::ServerSentEvents
@@ -81,7 +82,71 @@ module HTTP::ServerSentEvents
     end
 
     private def acceptable_request?(request)
-      request.headers["Accept"]? == "text/event-stream"
+      accept = request.headers["Accept"]? || return true
+      matched_specificity = -1
+      matched_quality = 0.0
+
+      split_accept_header(accept).each do |range|
+        media_type = MIME::MediaType.parse?(range)
+        next unless media_type
+
+        specificity = event_stream_specificity(media_type)
+        next unless specificity
+
+        quality = accept_quality(media_type)
+        next unless quality
+
+        if specificity > matched_specificity
+          matched_specificity = specificity
+          matched_quality = quality
+        elsif specificity == matched_specificity && quality > matched_quality
+          matched_quality = quality
+        end
+      end
+
+      matched_quality > 0.0
+    end
+
+    private def event_stream_specificity(media_type : MIME::MediaType) : Int32?
+      case {media_type.type, media_type.sub_type}
+      when {"text", "event-stream"}
+        2
+      when {"text", "*"}
+        1
+      when {"*", "*"}
+        0
+      end
+    end
+
+    private def accept_quality(media_type : MIME::MediaType) : Float64?
+      quality_value = media_type["q"]? || return 1.0
+      quality = quality_value.to_f? || return
+      return if quality < 0.0 || quality > 1.0
+
+      quality
+    end
+
+    private def split_accept_header(accept : String) : Array(String)
+      ranges = [] of String
+      start = 0
+      quoted = false
+      escaped = false
+
+      accept.to_slice.each_with_index do |byte, index|
+        if escaped
+          escaped = false
+        elsif quoted && byte == '\\'.ord
+          escaped = true
+        elsif byte == '"'.ord
+          quoted = !quoted
+        elsif byte == ','.ord && !quoted
+          ranges << accept.byte_slice(start, index - start)
+          start = index + 1
+        end
+      end
+
+      ranges << accept.byte_slice(start..)
+      ranges
     end
   end
 end
